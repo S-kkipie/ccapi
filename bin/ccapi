@@ -35,6 +35,8 @@ case "${1:-}" in
         printf 'CCAPI_INTERNAL_TOKEN=%q\n' "$(random_hex)"
         printf 'CCAPI_BRIDGE=%q\n' "$REPO/plugins/ccapi/bridge/main.ts"
         printf 'CCAPI_BUN=%q\n' "$(command -v bun)"
+        # Auto-mode accounts make subagents answer through SubagentHandback instead of text; keep plain replies.
+        printf 'CLAUDE_CODE_DISABLE_SUBAGENT_HANDBACK=1\n'
       } > "$ENV_FILE"
     )
     tmux new-session -d -s "$SESSION" -c "$SERVER_DIR" \

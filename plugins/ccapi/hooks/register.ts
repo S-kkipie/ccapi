@@ -11,6 +11,19 @@ type Runtime = { base: string; headers: Record<string, string>; sender: OrderedS
 
 let rt: Runtime | undefined
 
+const HANDBACK_TOOL = 'SubagentHandback'
+// The handback's own block is skipped (not a client tool), so its text goes to a fresh block index.
+const HANDBACK_INDEX_BASE = 10_000
+
+const handbackText = (json: string): string => {
+  try {
+    const input = JSON.parse(json) as { message?: unknown }
+    return typeof input.message === 'string' ? input.message : ''
+  } catch {
+    return ''
+  }
+}
+
 const post = async ($: EngineInterface, r: Runtime, path: string, body: unknown): Promise<void> => {
   const res = await $.http.fetch(`${r.base}${path}`, { method: 'POST', headers: r.headers, body: JSON.stringify(body) })
   if (!res.ok) throw new Error(`ccapi bridge ${path} answered ${res.status}`)
@@ -156,6 +169,9 @@ export const register: Register = (on, options) => {
     const agentId = e.agentId
     const stream = next(e)
     const tools: Array<{ id: string; name: string }> = []
+    // Some accounts run subagents in auto mode, where the engine makes them answer through the
+    // SubagentHandback tool instead of plain text. Its `message` is the reply: stream it as text.
+    const handbacks = new Map<number, string>()
     let stopReason: string | null = null
     let usage: EngineUsage | null = null
     for await (const c of stream) {
@@ -163,8 +179,13 @@ export const register: Register = (on, options) => {
       else if (c.kind === 'thinking') r.sender.push({ kind: 'thinking', agentId, index: c.index, text: c.text })
       else if (c.kind === 'tool') {
         tools.push({ id: c.id, name: c.name })
+        if (c.name === HANDBACK_TOOL) handbacks.set(c.index, '')
         r.sender.push({ kind: 'tool', agentId, index: c.index, id: c.id, name: c.name })
-      } else if (c.kind === 'input') r.sender.push({ kind: 'input', agentId, index: c.index, json: c.json })
+      } else if (c.kind === 'input') {
+        const sofar = handbacks.get(c.index)
+        if (sofar !== undefined) handbacks.set(c.index, sofar + c.json)
+        r.sender.push({ kind: 'input', agentId, index: c.index, json: c.json })
+      }
       else if (c.kind === 'stop') {
         stopReason = c.stopReason
         usage = c.usage
@@ -172,6 +193,10 @@ export const register: Register = (on, options) => {
       yield c
     }
     const result = await stream.result
+    for (const [index, json] of handbacks) {
+      const text = handbackText(json)
+      if (text !== '') r.sender.push({ kind: 'text', agentId, index: HANDBACK_INDEX_BASE + index, text })
+    }
     r.sender.push({
       kind: 'step-end',
       agentId,
